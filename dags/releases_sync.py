@@ -1,46 +1,40 @@
 from airflow import DAG
 from airflow.operators.python import PythonOperator
-from airflow.models import Variable
 from airflow.providers.amazon.aws.hooks.s3 import S3Hook
 from airflow.providers.postgres.hooks.postgres import PostgresHook
+from airflow.models import Variable
 
 import requests
 from datetime import datetime
+from time import sleep
 import pandas as pd
 import json
 import io
 
 OWNER = "JMAKQ"
-DAG_ID = "from_api_to_s3_to_pg_dag"
+DAG_ID = "releases_sync_dag"
 
-LAYER_JSON = "raw"
-LAYER_CSV = "stage"
+LAYER = "sync"
 
-SOURCE = "albums"
+SOURCE = "itunes"
 
 POSTGRES_CONN_ID = 'postgres_dwh'
 SILO_BUCKET_NAME = 'prod'
 SILO_CONN_ID = 'silo_s3_conn'
 
-ACCESS_KEY = Variable.get("accessKey")
-SECRET_KEY = Variable.get("secretKey")
+ARTIST_ID = Variable.get('api_itunes_key')
 
-ARTIST_ID = 292138099 # Макс Корж - 594629011, Noize MC - 292138099, Anacondaz - 573799679
-SEARCH_URL = "https://itunes.apple.com/lookup"
 
-def extract_artist_album_names(**context):
+def extract_artist_album_names():
     
-    # Получаем все альбомы артиста
-    albums_response = requests.get(SEARCH_URL, params={
+    albums_response = requests.get("https://itunes.apple.com/lookup", params={
         'id': ARTIST_ID,
         'entity': 'album',
         'limit': 200,
         'sort': 'recent'
     })
     
-    start_date = context['ds']
-    
-    object_key = f'{LAYER_JSON}/{SOURCE}/{start_date}/{start_date}_00-00-00.json'
+    object_key = f'{LAYER}/raw/{SOURCE}/releases/{ARTIST_ID}.json'
 
     s3_hook = S3Hook(aws_conn_id=SILO_CONN_ID)
     
@@ -48,19 +42,17 @@ def extract_artist_album_names(**context):
         bytes_data=albums_response.content,
         key=object_key,
         bucket_name=SILO_BUCKET_NAME,
-        replace=True  # перезаписывать при совпадении имени
+        replace=True
     )
 
-def transform_artist_album_names(**context):
-    
-    start_date=context['ds']
+def transform_artist_album_names():
     
     s3_hook = S3Hook(aws_conn_id=SILO_CONN_ID)
-    read_key = f'{LAYER_JSON}/{SOURCE}/{start_date}/{start_date}_00-00-00.json'
+    read_key = f'{LAYER}/raw/{SOURCE}/releases/{ARTIST_ID}.json'
     
     data_raw = s3_hook.read_key(
-    key=read_key,
-    bucket_name=SILO_BUCKET_NAME
+        key=read_key,
+        bucket_name=SILO_BUCKET_NAME
     )
 
     albums_data = json.loads(data_raw)
@@ -69,7 +61,6 @@ def transform_artist_album_names(**context):
     
     for item in albums_data['results']:
         
-        # Пропускаем сам объект артиста
         if item.get('wrapperType') != 'collection':
             continue
         
@@ -97,17 +88,14 @@ def transform_artist_album_names(**context):
             })
             
 
-            
-
     albums_sorted = sorted(albums, key=lambda x: x['release_date'], reverse=True)
     data_frame = pd.DataFrame(albums_sorted)
-    data_frame.insert(0, 'singer_id', '1')
+    
 
     csv_buffer = io.StringIO()
     data_frame.to_csv(csv_buffer, index=False)
-    write_key = f'{LAYER_CSV}/{SOURCE}/{start_date}/{start_date}_00-00-00.csv'
+    write_key = f'{LAYER}/stage/{SOURCE}/releases/{ARTIST_ID}.csv'
     
-    # Сохраняем обратно в S3
     s3_hook.load_string(
         string_data=csv_buffer.getvalue(),
         key=write_key,
@@ -115,11 +103,12 @@ def transform_artist_album_names(**context):
         replace=True,
     )
     
-def load_to_postgres_artist_album_names(**context):
+
+def load_to_postgres_artist_album_names():
     
-    start_date = context['ds']
     s3_hook = S3Hook(aws_conn_id=SILO_CONN_ID)
-    read_key = f'{LAYER_CSV}/{SOURCE}/{start_date}/{start_date}_00-00-00.csv'
+    read_key = f'{LAYER}/stage/{SOURCE}/releases/{ARTIST_ID}.csv'
+    
 
     csv_string = s3_hook.read_key(key=read_key, bucket_name=SILO_BUCKET_NAME)
 
@@ -130,7 +119,6 @@ def load_to_postgres_artist_album_names(**context):
     cur.copy_expert(
         sql="""
             COPY dwh.releases (
-                singer_id,
                 release_name,
                 genre,
                 track_count,
@@ -141,6 +129,7 @@ def load_to_postgres_artist_album_names(**context):
         """,
         file=io.StringIO(csv_string)
     )
+    
     conn.commit()
     
     cur.close()
@@ -149,8 +138,6 @@ def load_to_postgres_artist_album_names(**context):
 
 with DAG(
     dag_id=DAG_ID,
-    start_date=datetime(2026, 11, 3),
-    schedule_interval='0 5 * * *',
     max_active_runs=1,
 ) as dag:
     

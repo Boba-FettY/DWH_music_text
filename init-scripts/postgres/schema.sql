@@ -1,16 +1,8 @@
 CREATE SCHEMA IF NOT EXISTS dwh
--- Исполнители
-CREATE TABLE IF NOT EXISTS dwh.singers (
-    singer_id SERIAL PRIMARY KEY,
-    singer_name VARCHAR(255) NOT NULL,
-    primary_genre_name VARCHAR(100),
-    artist_api_id VARCHAR(100) UNIQUE NOT NULL
-);
 
--- Альбомы
+-- Релизы
 CREATE TABLE IF NOT EXISTS dwh.releases (
     release_id SERIAL PRIMARY KEY,
-    singer_id INT REFERENCES dwh.singers(singer_id),
     release_name VARCHAR(100) not null,
     genre VARCHAR(100),
     track_count INT,
@@ -25,6 +17,13 @@ CREATE TABLE IF NOT EXISTS dwh.tracks (
     album_id INT REFERENCES dwh.releases(release_id),
     track_name VARCHAR(255) NOT NULL,
     track_number INT,
-    duration INT, -- Длительность в секундах
+    duration INT,
     track_api_id VARCHAR(100) UNIQUE NOT NULL
+);
+
+-- Текста треков
+CREATE TABLE IF NOT EXISTS dwh.texts (
+    text_id SERIAL PRIMARY KEY
+    track_id INT REFERENCES dwh.tracks(track_id),
+    track_text TEXT
 );
